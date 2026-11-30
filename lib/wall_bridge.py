@@ -58,6 +58,29 @@ except ImportError:
     ROF3_NET_NAME = "My BBS III"
     ROF3_LOCATION = "Your City, ST"
 
+# ---- wall origin display tags -----------------------------------------------
+# Each sys.wall post shows the BBS it came from (like the DS2 net wall). The
+# canonical origin may be a verbose net name ("Reign of Fire II") or a node code;
+# ORIGIN_WALL_TAGS maps those to the short label shown after the handle, e.g.
+# "--RUG RAT @RoF II". A local 128 post (origin "") is treated as THIS board.
+# Unmapped origins are shown truncated to WALL_TAG_MAX so the handle line can't
+# blow the 40-col width budget.
+try:
+    from rofnet_config import ORIGIN_WALL_TAGS
+except ImportError:
+    ORIGIN_WALL_TAGS = {}
+WALL_TAG_MAX = 16   # cap so a long name can't blow the 40-col handle line
+
+def wall_origin_tag(origin: str) -> str:
+    """Short display tag for the originating BBS, shown after the handle as
+    '--HANDLE @<tag>'. '' (a local post) -> THIS board. Mapped names win; anything
+    else is shown as-is minus a leading '@' node-code marker (so '@RAD' -> 'RAD',
+    not '@@RAD') and capped to WALL_TAG_MAX."""
+    o = origin or ROF3_NET_NAME
+    if o in ORIGIN_WALL_TAGS:
+        return ORIGIN_WALL_TAGS[o]
+    return o.lstrip("@")[:WALL_TAG_MAX]
+
 
 def load_state(path: str) -> dict:
     if os.path.exists(path):
@@ -158,6 +181,11 @@ def run(args):
     # ---- DS2 -> 128: rebuild sys.wall as the newest CAP of the networked set ----
     # (DS2 net oneliners + any fresh board III local posts). DS2 wins shared keys.
     union = newest_union([wall, ds2], cap=ob.SYSWALL_CAP)
+    # Stamp each post's display origin into its handle so the wall shows the
+    # source BBS ("--HANDLE @RoF II"). Deterministic (map/truncate only), so an
+    # unchanged content set still rebuilds byte-identically -> hourly stays a no-op.
+    import dataclasses
+    union = [dataclasses.replace(e, origin=wall_origin_tag(e.origin)) for e in union]
     new_wall = ob.build_syswall(union, cap=ob.SYSWALL_CAP)
 
     print(f"[plan] push -> DS2 net: {len(to_ds2)}    128 sys.wall rebuilt to newest {len(union)} "
