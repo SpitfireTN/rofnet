@@ -1,0 +1,7 @@
+[Unit]
+Description=ROFNET hourly oneliner-wall + netsub sync (DS2 <-> C-Net 128)
+
+[Service]
+Type=oneshot
+# edit the path to where you deployed ROFNET (your ROFNET_DIR from config.sh)
+ExecStart=%h/bbs-tooling/rofnet/scripts/rofnet-hourly.sh

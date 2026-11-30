@@ -1,0 +1,19 @@
+# real config (never commit) -- copy from the .example files
+config.sh
+lib/rofnet_config.py
+# runtime state / working data
+*.log
+bridge-state.json
+netsub-state.json
+spool/
+backups/
+*-held.bin
+*.done
+# disk images / extracted board data -- never publish
+*.dhd
+*.d81
+*.bin
+*.prg
+# python
+__pycache__/
+*.pyc
