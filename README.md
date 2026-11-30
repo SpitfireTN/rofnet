@@ -38,8 +38,6 @@ scripts/
   rofnet-hourly.sh     the hourly sync (reads both boards, translates, delivers)
   rofnet-setup.sh      installs the systemd timer + the DS2-side extractor
 systemd/               user timer + service for the hourly sync
-cnet-patches/
-  net-subs-redim-fix.diff   a bugfix for C-Net 128's own net-subs (see below)
 config.example.sh      copy to config.sh (hosts, paths, service names, ports)
 ```
 
@@ -51,9 +49,6 @@ config.example.sh      copy to config.sh (hosts, paths, service names, ports)
 - **Easiest integration trick:** point the DS2 board's net drive at a standard **1581 `.d81`** image (a second VICE drive) instead of its CMD-HD partition. `c1541` reads/writes `.d81` natively, so delivering records becomes a one-line `c1541` write instead of raw block/BAM surgery. The DS2 net code only uses plain CBM SEQ operations on its net drive, so this is transparent to it.
 - **Live-image discipline:** a VICE emulator and `c1541` must not both hold a disk image open, so every write happens in a brief board-down window (stop watchdog + board, back up, write, restart) — the scripts do this, abort if a caller is connected, and auto-restore on error.
 
-### The C-Net 128 net-subs bugfix (`cnet-patches/`)
-
-While getting inbound message-base filing to work we hit a latent bug in C-Net 128's own `prg.net-subs`: it re-executes `DIM si$,zz$,cy$` on every overlay load (C-Net overlays don't `CLR`), so once those arrays are already dimmed by an earlier module it throws an **untrapped `?REDIM'D ARRAY`** — crashing the board in a watchdog loop whenever net processing runs. The three-line fix (guard each dim with `TRAP`/`RESUME NEXT`, arm the trap first, and fix a wrong-filename scratch in the trap handler) is provided as a unified diff against the de-tokenized module. **C-Net is © 1991 Perako Soft-Ware / K. Lee Loftiss & Al Greene** — only the diff of the fix is included here, not their module.
 
 ## Setup (sketch)
 
@@ -70,4 +65,4 @@ While getting inbound message-base filing to work we hit a latent bug in C-Net 1
 
 ## License
 
-MIT (see `LICENSE`). The C-Net 128 bugfix diff concerns third-party software as noted above.
+MIT (see `LICENSE`). ROFNET is the external bridge only; the native C-Net 128 BASIC bugfixes it relied on are distributed separately on the BBS file area, not here.
