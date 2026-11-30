@@ -292,10 +292,28 @@ def build_c128(entry: CanonicalOneliner, *, serial: str = "",
 #   header : <cap>CR <count>CR          (cap defaults 12, FIFO-capped, newest last)
 #   entry  : <text>CR <handle>CR <stamp15>CR     x count
 #   stamp15: node(1) + YYMMDD(6) + tail(8, ends "0020"); board shows LEFT$(,11)
-# NO origin-board field exists in this format (local-wall heritage).
+# NO origin-board field exists in this format (local-wall heritage) -- so to show
+# the originating BBS per post (like the DS2 net wall) WITHOUT changing the native
+# 3-line record layout, the origin is folded into the HANDLE field as
+# "<handle> @<origin>" (the native display prints the handle verbatim after "--",
+# giving "--RUG RAT @RoF II"). parse_syswall splits it back off so the canonical
+# handle (and thus the dedupe key) is unchanged -- a post round-trips byte-stably.
 # Empty/fresh wall = "12"CR "0"CR  -> board shows "The wall is clean."
 # ---------------------------------------------------------------------------
 SYSWALL_CAP = 12
+# Separator used to fold the origin BBS into the handle field for display, and to
+# split it back off on parse. A literal " @" (space-at); native handles rarely
+# contain it, and we split on the LAST occurrence so "BOB @ WORK @RoF II" still
+# recovers origin="RoF II".
+SYSWALL_ORIGIN_SEP = " @"
+
+def split_syswall_handle(handle_text: str) -> tuple[str, str]:
+    """Recover (handle, origin) from a sys.wall handle field. No separator ->
+    origin "" (a plain local post not yet origin-stamped)."""
+    if SYSWALL_ORIGIN_SEP in handle_text:
+        h, o = handle_text.rsplit(SYSWALL_ORIGIN_SEP, 1)
+        return h.rstrip(), o.strip()
+    return handle_text, ""
 
 def parse_syswall(data: bytes) -> list[CanonicalOneliner]:
     lines = data.split(bytes([CR]))
@@ -315,9 +333,10 @@ def parse_syswall(data: bytes) -> list[CanonicalOneliner]:
         iso = ""
         if len(s) >= 7 and s[1:7].isdigit():
             iso = f"20{s[1:3]}-{s[3:5]}-{s[5:7]}"
+        h, org = split_syswall_handle(petscii_to_text(handle))
         out.append(CanonicalOneliner(
-            handle=petscii_to_text(handle),
-            origin="",                      # sys.wall carries no origin-board field
+            handle=h,
+            origin=org,                     # recovered from the folded handle field
             message=petscii_to_text(text),
             date=iso, serial=s,
         ))
@@ -341,7 +360,10 @@ def build_syswall(entries: list[CanonicalOneliner], cap: int = SYSWALL_CAP) -> b
     parts = [str(cap).encode("ascii"), str(len(ents)).encode("ascii")]
     for e in ents:
         parts.append(text_to_petscii(e.message))
-        parts.append(text_to_petscii(e.handle))
+        # fold the origin BBS into the handle field so the native display shows
+        # "--HANDLE @ORIGIN" (origin "" -> plain handle, e.g. an un-stamped post)
+        h = f"{e.handle}{SYSWALL_ORIGIN_SEP}{e.origin}" if e.origin else e.handle
+        parts.append(text_to_petscii(h))
         parts.append(_syswall_stamp(e).encode("ascii"))
     return bytes([CR]).join(parts) + bytes([CR])
 
@@ -393,6 +415,19 @@ def _run_tests():
     b = parse_syswall(sw)
     check("count", len(b)==2)
     check("handle/msg", b[0].handle=="TESTER" and b[0].message==e.message)
+
+    print("[5b] sys.wall origin fold/unfold round-trips in the handle field")
+    eo = CanonicalOneliner(handle="RUG RAT", origin="RoF II",
+                           message="the board is back up!", date="2026-11-30")
+    el = CanonicalOneliner(handle="BIG JOHN", origin="",     # un-stamped local post
+                           message="hello from down south", date="2026-11-30")
+    po = parse_syswall(build_syswall([eo, el]))
+    check("origin recovered", po[0].origin=="RoF II", po[0].origin)
+    check("handle clean of origin", po[0].handle=="RUG RAT", po[0].handle)
+    check("no-origin stays empty", po[1].origin=="" and po[1].handle=="BIG JOHN")
+    # key must ignore the folded origin so a post round-trips stably (no dup, no churn)
+    check("key stable across fold", po[0].key()==eo.key(), po[0].key(), eo.key())
+    check("fold is byte-stable rebuild", build_syswall(po)==build_syswall([eo, el]))
     many = [CanonicalOneliner(handle=f"U{i}", origin="", message=f"m{i}", date="2026-11-29")
             for i in range(20)]
     check("FIFO cap 12", len(parse_syswall(build_syswall(many)))==SYSWALL_CAP)

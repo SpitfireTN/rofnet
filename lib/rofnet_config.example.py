@@ -9,6 +9,18 @@ defaults if it's absent, so the self-tests still run on a fresh clone."""
 ROF3_ORIGIN   = "My BBS III"
 ROF3_LOCATION = "Your City, ST"
 
+# Per-post origin shown on the 128 sys.wall ("--HANDLE @<tag>", like the DS2 net
+# wall). Maps a canonical origin (the verbose net name a board stamps, or a node
+# code) to the short label shown after the handle. Local 128 posts (origin "")
+# are shown as THIS board, i.e. the tag for ROF3_ORIGIN. Anything not mapped is
+# shown as-is minus a leading "@" and capped to 16 chars. Keys must byte-match
+# the origins your network actually carries (see a DS2 wall extract).
+ORIGIN_WALL_TAGS = {
+    "My BBS III": "BBS III",       # this board's own posts (ROF3_ORIGIN -> tag)
+    # "Reign of Fire II": "RoF II",
+    # "Some Other BBS":   "Other",
+}
+
 # The networked message-base 3-char codes, EXACT case, matching the first 3
 # characters of each base's name on BOTH boards and across the DS2 network.
 # net.sort routes by byte-exact left$(name,3) -- case matters (e.g. "BBS" not
