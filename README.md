@@ -19,7 +19,7 @@ C-Net 128 board  <--ROFNET (hourly)-->  C-Net 64 DS2 board  <--DS2 net-->  other
 | Message bases, 128 → DS2 → network | translate 128 netsub posts → DS2 `-NetSubs-` records → the DS2's `n.temp`; its `net.sort` files them locally and forwards upstream |
 | Message bases, network → 128 | translate inbound DS2 `-NetSubs-` → per-base `nr.*` spools → the 128's native `net-assemble`/`net-subs` files them |
 
-Posts originating on the point board are stamped with its own origin name so the rest of the network knows where they came from (the origin field is free text that survives every hop; only the date gets re-stamped).
+Posts originating on the point board are stamped with its own origin name so the rest of the network knows where they came from (the origin field is free text that survives every hop; only the date gets re-stamped). The full origin name (up to 15 chars) is carried on the networked record, not truncated to a short tag. Inbound posts that were filed from the network are detected by their origin node and **not** relayed back upstream, so a message never echoes to the board it came from. The one-liner wall also folds each poster's origin BBS and city into the native handle field for display.
 
 ## Repository layout
 

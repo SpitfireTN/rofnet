@@ -45,7 +45,15 @@ while IFS= read -r nm; do
   [ -s "$TMP/$safe.bin" ] && NTSPECS+=("--nt" "$TMP/$safe.bin:${nm#nt.}")
 done < <(c1541 -attach "$LIVE" 8 -dir 2>/dev/null | grep -oE '"nt\.[^"]+"' | tr -d '"')
 HAS_NSR=0
-c1541 -attach "$LIVE" 8 -read "Nsubs.READ,s" "$TMP/nsubsread.bin" >/dev/null 2>&1
+# net-assemble emits one Nsubs.<target> per downstream node (Nsubs.READ + any
+# per-connection targets); gather them all so none are left to re-forward.
+: > "$TMP/nsubsread.bin"
+NSUBS_FILES=()
+while IFS= read -r _nsf; do
+  [ -z "$_nsf" ] && continue
+  c1541 -attach "$LIVE" 8 -read "$_nsf,s" "$TMP/nsf_one.bin" >/dev/null 2>&1
+  if [ -s "$TMP/nsf_one.bin" ]; then cat "$TMP/nsf_one.bin" >> "$TMP/nsubsread.bin"; NSUBS_FILES+=("$_nsf"); fi
+done < <(c1541 -attach "$LIVE" 8 -dir 2>/dev/null | grep -oE '"Nsubs\.[^"]+"' | tr -d '"')
 [ -s "$TMP/nsubsread.bin" ] && HAS_NSR=1
 
 # ---------- 3. wall bridge ----------
@@ -231,9 +239,10 @@ open('$TMP/nrmerged.bin','wb').write(old+new)"
     done < "$NRDIR/nr-map.txt"
   fi
   if [ "$HAS_NSR" = 1 ] && [ "$OK" = 1 ]; then
-    c1541 -attach "$LIVE" 8 -delete "Nsubs.READ" >/dev/null 2>&1
+    for _nsf in "${NSUBS_FILES[@]}"; do c1541 -attach "$LIVE" 8 -delete "$_nsf" >/dev/null 2>&1; done
     c1541 -attach "$LIVE" 8 -delete "Nsend" >/dev/null 2>&1
-    log "consumed Nsubs.READ"
+    c1541 -attach "$LIVE" 8 -delete "Nsend." >/dev/null 2>&1
+    log "consumed Nsubs.* (${#NSUBS_FILES[@]} file(s))"
   fi
   if [ "$OK" = 0 ]; then
     log "ERROR 128 write verify -> restoring $BAKFILE"; cp -a "$BAKFILE" "$LIVE"; restart_board; exit 1; fi

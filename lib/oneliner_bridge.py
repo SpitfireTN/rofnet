@@ -43,8 +43,8 @@ def _is_ctrl(b: int) -> bool:
         return False                              # ! " # $ % & ' ( ) * + , - . /
     if 0x41 <= b <= 0x5A or 0xC1 <= b <= 0xDA:
         return False                              # letters (both cases)
-    if b in (0x5B, 0x5D, 0x5F):
-        return False                              # [ ] _  (PETSCII == ASCII)
+    if b in (0x5B, 0x5C, 0x5D, 0x5F):
+        return False                              # [ \ ] _  (0x5C = C-Net MCI escape)
     if b == 0xA0:
         return False                              # shifted space
     return True                                   # everything else = control
@@ -62,8 +62,8 @@ def petscii_to_text(data: bytes, mci_sep_to: str = ",") -> str:
                                                   #       means lowercase here)
         elif 0xC1 <= b <= 0xDA:
             out.append(chr(b - 0x80))             # A-Z  (0xC1 -> 'A')
-        elif 0x30 <= b <= 0x3F or 0x21 <= b <= 0x2F or b == 0x40 or b in (0x5B, 0x5D, 0x5F):
-            out.append(chr(b))                    # digits / punct / @ / brackets
+        elif 0x30 <= b <= 0x3F or 0x21 <= b <= 0x2F or b == 0x40 or b in (0x5B, 0x5C, 0x5D, 0x5F):
+            out.append(chr(b))                    # digits / punct / @ / brackets / \ (MCI)
         # else: control / colour / graphics byte -> drop
     return "".join(out).rstrip()
 
@@ -78,7 +78,7 @@ def text_to_petscii(s: str) -> bytes:
             out.append(o + 0x80)
         elif ch == " ":
             out.append(0x20)
-        elif 0x30 <= o <= 0x3F or 0x21 <= o <= 0x2F or ch == "@" or ch in "[]_":
+        elif 0x30 <= o <= 0x3F or 0x21 <= o <= 0x2F or ch == "@" or ch in "[\\]_":
             out.append(o)
         else:
             out.append(0x3F)                      # '?' for anything unmappable
@@ -292,10 +292,32 @@ def build_c128(entry: CanonicalOneliner, *, serial: str = "",
 #   header : <cap>CR <count>CR          (cap defaults 12, FIFO-capped, newest last)
 #   entry  : <text>CR <handle>CR <stamp15>CR     x count
 #   stamp15: node(1) + YYMMDD(6) + tail(8, ends "0020"); board shows LEFT$(,11)
-# NO origin-board field exists in this format (local-wall heritage).
+# NO origin-board field exists in this format (local-wall heritage) -- so to show
+# the originating BBS per post (like the DS2 net wall) WITHOUT changing the native
+# 3-line record layout, the origin is folded into the HANDLE field as
+# "<handle> @<origin>" (the native display prints the handle verbatim after "--",
+# giving "--RUG RAT @RoF II"). parse_syswall splits it back off so the canonical
+# handle (and thus the dedupe key) is unchanged -- a post round-trips byte-stably.
 # Empty/fresh wall = "12"CR "0"CR  -> board shows "The wall is clean."
 # ---------------------------------------------------------------------------
 SYSWALL_CAP = 12
+# Separator used to fold the origin BBS into the handle field for display, and to
+# split it back off on parse. A literal " @" (space-at); native handles rarely
+# contain it, and we split on the LAST occurrence so "BOB @ WORK @RoF II" still
+# recovers origin="RoF II".
+SYSWALL_ORIGIN_SEP = " @"
+# Raw byte folding the poster's city after the origin so the native wall can show
+# it too: the handle field becomes  HANDLE @ORIGIN<7C>CITY. 0x7C is dropped by the
+# display codec, so it must be split off at the byte level before decoding.
+SYSWALL_LOC_SEP = 0x7C
+
+def split_syswall_handle(handle_text: str) -> tuple[str, str]:
+    """Recover (handle, origin) from a sys.wall handle field. No separator ->
+    origin "" (a plain local post not yet origin-stamped)."""
+    if SYSWALL_ORIGIN_SEP in handle_text:
+        h, o = handle_text.rsplit(SYSWALL_ORIGIN_SEP, 1)
+        return h.rstrip(), o.strip()
+    return handle_text, ""
 
 def parse_syswall(data: bytes) -> list[CanonicalOneliner]:
     lines = data.split(bytes([CR]))
@@ -315,9 +337,15 @@ def parse_syswall(data: bytes) -> list[CanonicalOneliner]:
         iso = ""
         if len(s) >= 7 and s[1:7].isdigit():
             iso = f"20{s[1:3]}-{s[3:5]}-{s[5:7]}"
+        loc = ""
+        if bytes([SYSWALL_LOC_SEP]) in handle:   # city folded after origin
+            handle, locb = handle.split(bytes([SYSWALL_LOC_SEP]), 1)
+            loc = petscii_to_text(locb, mci_sep_to=",")
+        h, org = split_syswall_handle(petscii_to_text(handle))
         out.append(CanonicalOneliner(
-            handle=petscii_to_text(handle),
-            origin="",                      # sys.wall carries no origin-board field
+            handle=h,
+            origin=org,                     # recovered from the folded handle field
+            location=loc,                   # recovered city (folded after origin)
             message=petscii_to_text(text),
             date=iso, serial=s,
         ))
@@ -341,7 +369,14 @@ def build_syswall(entries: list[CanonicalOneliner], cap: int = SYSWALL_CAP) -> b
     parts = [str(cap).encode("ascii"), str(len(ents)).encode("ascii")]
     for e in ents:
         parts.append(text_to_petscii(e.message))
-        parts.append(text_to_petscii(e.handle))
+        # fold the origin BBS into the handle field so the native display shows
+        # "--HANDLE @ORIGIN" (origin "" -> plain handle, e.g. an un-stamped post),
+        # then fold the poster's city after it with the raw 0x7C separator.
+        h = f"{e.handle}{SYSWALL_ORIGIN_SEP}{e.origin}" if e.origin else e.handle
+        hp = text_to_petscii(h)
+        if e.location:
+            hp = hp + bytes([SYSWALL_LOC_SEP]) + text_to_petscii(e.location)
+        parts.append(hp)
         parts.append(_syswall_stamp(e).encode("ascii"))
     return bytes([CR]).join(parts) + bytes([CR])
 
@@ -393,6 +428,19 @@ def _run_tests():
     b = parse_syswall(sw)
     check("count", len(b)==2)
     check("handle/msg", b[0].handle=="TESTER" and b[0].message==e.message)
+
+    print("[5b] sys.wall origin fold/unfold round-trips in the handle field")
+    eo = CanonicalOneliner(handle="RUG RAT", origin="RoF II",
+                           message="the board is back up!", date="2026-11-30")
+    el = CanonicalOneliner(handle="BIG JOHN", origin="",     # un-stamped local post
+                           message="hello from down south", date="2026-11-30")
+    po = parse_syswall(build_syswall([eo, el]))
+    check("origin recovered", po[0].origin=="RoF II", po[0].origin)
+    check("handle clean of origin", po[0].handle=="RUG RAT", po[0].handle)
+    check("no-origin stays empty", po[1].origin=="" and po[1].handle=="BIG JOHN")
+    # key must ignore the folded origin so a post round-trips stably (no dup, no churn)
+    check("key stable across fold", po[0].key()==eo.key(), po[0].key(), eo.key())
+    check("fold is byte-stable rebuild", build_syswall(po)==build_syswall([eo, el]))
     many = [CanonicalOneliner(handle=f"U{i}", origin="", message=f"m{i}", date="2026-11-29")
             for i in range(20)]
     check("FIFO cap 12", len(parse_syswall(build_syswall(many)))==SYSWALL_CAP)
@@ -400,6 +448,22 @@ def _run_tests():
 
     print("[6] dedupe key ignores origin/location (loop-safe across formats)")
     check("ds2 key == c128 key", parse_ds2(build_ds2(e))[0].key()==parse_c128(build_c128(e,serial="1"))[0].key())
+
+    print("[7] MCI escape (backslash 0x5C) passes through the codec intact")
+    mci = "\\k1spitfire\\k0"
+    check("backslash round-trips", petscii_to_text(text_to_petscii(mci)) == mci,
+          petscii_to_text(text_to_petscii(mci)), mci)
+    check("encodes to 0x5C", b"\x5c" in text_to_petscii(mci))
+
+    print("[8] sys.wall city folds after origin and is recovered")
+    ec = CanonicalOneliner(handle="RUG RAT", origin="RoF II",
+                           location="Pensacola, FL",
+                           message="the board is back up!", date="2026-11-30")
+    pc2 = parse_syswall(build_syswall([ec]))[0]
+    check("origin recovered", pc2.origin == "RoF II", pc2.origin)
+    check("handle clean", pc2.handle == "RUG RAT", pc2.handle)
+    check("city recovered", pc2.location == "Pensacola, FL", pc2.location)
+    check("city fold byte-stable", build_syswall([pc2]) == build_syswall([ec]))
 
     print("\n" + ("ALL PASS" if ok[0] else "SOME FAILURES"))
     sys.exit(0 if ok[0] else 1)

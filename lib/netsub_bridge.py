@@ -66,6 +66,17 @@ def _clean_author(a: str) -> str:
     a = re.sub(r"\s*\(.*?\)?\s*$", "", a) if "(" in a else a
     return a.strip()
 
+def _foreign_origin(raw_author: str, nw1: str) -> bool:
+    """True if this post was authored on ANOTHER node (handle '@ FOO') rather than
+    this board (handle '@ <local>'). Such a post was filed here FROM the network,
+    so relaying it back up would echo it to its origin. The local node id comes
+    from the record's nw1 field (e.g. 'ROF3/1' -> 'ROF3')."""
+    if "@" not in raw_author:
+        return False
+    node  = raw_author.rsplit("@", 1)[1].strip().upper()
+    local = nw1.split("/", 1)[0].strip().upper() if nw1 else ""
+    return bool(node) and bool(local) and node != local
+
 def _stamp15_date(s: str) -> str:
     if len(s) >= 7 and s[1:7].isdigit():
         return f"20{s[1:3]}-{s[3:5]}-{s[5:7]}"
@@ -93,7 +104,8 @@ def parse_nt(data: bytes, base: str) -> list:
         if i + 7 >= len(lines):
             break
         hdr = lines[i:i+8]
-        author = _clean_author(petscii_to_text(hdr[1]))
+        raw_author = petscii_to_text(hdr[1])
+        author = _clean_author(raw_author)
         stamp  = petscii_to_text(hdr[4]).strip()
         title  = petscii_to_text(hdr[5]).strip()
         i += 8
@@ -102,6 +114,8 @@ def parse_nt(data: bytes, base: str) -> list:
             body.append(_body_line(lines[i])); i += 1
         while body and not body[-1].strip():
             body.pop()
+        if _foreign_origin(raw_author, petscii_to_text(hdr[0])):
+            continue   # filed here from the network -> don't echo back up
         msgs.append(NetMsg(base=base, title=title, author=author,
                            date=_stamp15_date(stamp), body=body, stamp=stamp))
     return msgs
@@ -119,7 +133,8 @@ def parse_nsubs_read(data: bytes) -> list:
             break
         hdr = lines[i:i+8]
         base   = petscii_to_text(hdr[1]).strip()
-        author = _clean_author(petscii_to_text(hdr[2]))
+        raw_author = petscii_to_text(hdr[2])
+        author = _clean_author(raw_author)
         title  = petscii_to_text(hdr[3]).strip()
         stamp  = petscii_to_text(hdr[5]).strip()
         i += 8
@@ -128,6 +143,8 @@ def parse_nsubs_read(data: bytes) -> list:
             body.append(_body_line(lines[i])); i += 1
         while body and not body[-1].strip():
             body.pop()
+        if _foreign_origin(raw_author, petscii_to_text(hdr[0])):
+            continue   # filed here from the network -> don't echo back up
         if base.upper() == "ROFNET":          # pre-nc-fix legacy batch
             base = "For Open Topics"
         msgs.append(NetMsg(base=base, title=title, author=author,
@@ -227,24 +244,39 @@ def map_to_128_base(ds2_sub: str, bases128: list) -> str | None:
             return b
     return None
 
-def _stamp15(msg: NetMsg, node: str = "9") -> str:
+def _dow128(ymd: str) -> str:
+    """C-Net/128 day-of-week digit for a YYMMDD string (Sun=1..Sat=7). The
+    15-digit stamp's LEADING digit MUST be this. An invalid leader (e.g. a
+    hardcoded '9') or an out-of-range HHMM wedges the 128 ML message-filer -- the
+    board hard-crashes to BASIC and reboots. '1' if the date is unparseable."""
+    try:
+        import datetime
+        d = datetime.date(2000 + int(ymd[0:2]), int(ymd[2:4]), int(ymd[4:6]))
+        return str((d.weekday() + 1) % 7 + 1)
+    except Exception:
+        return "1"
+
+def _stamp15(msg: NetMsg) -> str:
+    # DOW(1-7) + YYMMDD + HHMM + "0020"; DOW and an in-range HHMM are mandatory.
     if msg.stamp and len(msg.stamp) == 11 and msg.stamp.isdigit():
+        ymd = msg.stamp[1:7]
         hh, mm = msg.stamp[7:9], msg.stamp[9:11]
-        if not (hh+mm).isdigit():
+        if not (int(hh) < 24 and int(mm) < 60):
             hh, mm = "00", "00"
-        return (node + msg.stamp[1:7] + hh + mm + "0020")[:15].ljust(15, "0")
+        return (_dow128(ymd) + ymd + hh + mm + "0020")[:15].ljust(15, "0")
     if msg.date and re.match(r"\d{4}-\d{2}-\d{2}", msg.date):
-        return (node + msg.date[2:4] + msg.date[5:7] + msg.date[8:10] + "00000020")[:15]
-    return (node + "00000000000020")[:15]
+        ymd = msg.date[2:4] + msg.date[5:7] + msg.date[8:10]
+        return (_dow128(ymd) + ymd + "00000020")[:15]
+    return "100000000000020"
 
 def build_nr(msg: NetMsg, base128: str) -> bytes:
     """One nr.<base> spool message (8 header lines + !body). Caller appends
     messages then terminates the batch file with a '^^^' line."""
-    origin_tag = (msg.origin or "DS2NET")[:14]
+    origin_tag = (msg.origin or "DS2NET")[:15]   # full BBS name, <=15 chars
     parts = [
         text_to_petscii(origin_tag),             # tt$ origin-node id line
         text_to_petscii(base128),                # zn$ -- must equal net.Subs field2
-        text_to_petscii(f"{msg.author} @ {origin_tag[:4]}"),
+        text_to_petscii(f"{msg.author} @ {origin_tag}"),  # full origin after @
         text_to_petscii(sanitize_title(msg.title)),
         text_to_petscii("All Users"),
         _stamp15(msg).encode("ascii"),
@@ -252,7 +284,6 @@ def build_nr(msg: NetMsg, base128: str) -> bytes:
         b"\x21",                                  # sk$
     ]
     body = [b"\x21" + text_to_petscii(l) for l in msg.body] or [b"\x21"]
-    body.append(b"\x21" + text_to_petscii(f"Origin: {msg.origin}"))
     return CR.join(parts + body) + CR
 
 BATCH_END = b"\x5e\x5e\x5e\x0d"   # "^^^" CR
@@ -265,10 +296,12 @@ def build_nr_batch(msgs_for_base: list, base128: str) -> bytes:
 # self-test with the REAL captured Welcome post bytes (nt.For Open Topi)
 # ===========================================================================
 
-def _make_nt_record(author, stamp, title, body):
-    """Build a synthetic nt.<base> spool record (128 outbound format) for tests."""
-    lines = [text_to_petscii(f"{author}/1"),
-             text_to_petscii(f"{author} @ ME"),
+def _make_nt_record(author, stamp, title, body, node="LOCL"):
+    """Build a synthetic nt.<base> spool record (128 outbound format) for tests.
+    `node` is this board's local id; the author handle is stamped '@ <node>' so
+    the echo guard treats it as a local post (a different node => foreign)."""
+    lines = [text_to_petscii(f"{node}/1"),
+             text_to_petscii(f"{author} @ {node}"),
              text_to_petscii(title), text_to_petscii("All Users"),
              stamp.encode("ascii"), text_to_petscii(title), b"\x21", b"\x21"]
     lines += [b"\x21" + text_to_petscii(b) for b in body]
@@ -326,6 +359,24 @@ def _run_tests():
                body=["me too"], stamp="92611290001", origin=ROF3_ORIGIN, response=True)
     pr = parse_netsubs(build_netsubs(r))[0]
     check("response flag survives", pr.response is True)
+
+    print("[6] echo guard: a post filed FROM the network is not relayed back up")
+    local   = _make_nt_record("TESTER", "126112987100020", "Local Post", ["mine"], node="LOCL")
+    foreign = _make_nt_record("FARUSER", "126112987100020", "From Afar", ["theirs"], node="LOCL")
+    # overwrite the foreign record's author node so handle='@ ELSE' != nw1 'LOCL'
+    foreign = foreign.replace(text_to_petscii("FARUSER @ LOCL"),
+                              text_to_petscii("FARUSER @ ELSE"))
+    check("local kept",   len(parse_nt(local,   "For Open Topics")) == 1)
+    check("foreign dropped", len(parse_nt(foreign, "For Open Topics")) == 0)
+
+    print("[7] full origin survives in nr. header (no 4-char truncation)")
+    dm2 = NetMsg(base="For", title="Hi", author="HOY BROTHERS", date="2026-11-29",
+                 body=["x"], stamp="92611290000", origin="8-Bit Playground")
+    hdr2 = build_nr(dm2, "For Open Topics").split(CR)
+    check("author@full-origin", petscii_to_text(hdr2[2]) == "HOY BROTHERS @ 8-Bit Playgroun",
+          petscii_to_text(hdr2[2]), "HOY BROTHERS @ 8-Bit Playgroun")
+    check("no Origin: footer", not any(b"Origin:" in l for l in hdr2))
+    check("stamp15 leader is DOW 1-7", hdr2[5][:1] in b"1234567", hdr2[5][:1])
 
     print("\n" + ("ALL PASS" if ok[0] else "SOME FAILURES"))
     sys.exit(0 if ok[0] else 1)
