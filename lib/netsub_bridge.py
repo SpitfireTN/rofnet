@@ -34,6 +34,20 @@ except ImportError:
     # 3-char base codes, EXACT case, matching left$(basename,3) on both boards
     # (case matters: net.sort does a byte-exact compare -- e.g. "BBS", not "Bbs").
     DS2_CODES = ["For","BBS","Emu","Doo","Pro","Gam","New","Mus","Mov","Spo","Sci","DS2"]
+
+# Networked posts carry their origin BBS name on the reader's "Orgin:" line, but
+# it is truncated to 15 chars -- so two boards whose names share the first 15
+# chars (e.g. "<Board> II" and "<Board> III") both show the SAME truncated origin
+# and become indistinguishable. ORIGIN_SHORT maps long origin names (lower-cased
+# key) to short, distinct display tags; it lives in rofnet_config (git-ignored).
+try:
+    from rofnet_config import ORIGIN_SHORT
+except ImportError:
+    ORIGIN_SHORT = {}      # e.g. {"my bbs ii": "BBS II", "my bbs iii": "BBS III"}
+def _short_origin(o: str) -> str:
+    v = (o or "").strip()
+    return ORIGIN_SHORT.get(v.lower(), v)
+
 def ds2_subname(base128: str) -> str | None:
     """Map a 128 base name to the DS2 subname (the 3-char code, exact case).
     None = no DS2 counterpart (e.g. 'UD Files on RoFIII') -> do not relay."""
@@ -272,7 +286,7 @@ def _stamp15(msg: NetMsg) -> str:
 def build_nr(msg: NetMsg, base128: str) -> bytes:
     """One nr.<base> spool message (8 header lines + !body). Caller appends
     messages then terminates the batch file with a '^^^' line."""
-    origin_tag = (msg.origin or "DS2NET")[:15]   # full BBS name, <=15 chars
+    origin_tag = _short_origin(msg.origin or "DS2NET")[:15]   # short tag, <=15 chars
     parts = [
         text_to_petscii(origin_tag),             # tt$ origin-node id line
         text_to_petscii(base128),                # zn$ -- must equal net.Subs field2
@@ -377,6 +391,19 @@ def _run_tests():
           petscii_to_text(hdr2[2]), "HOY BROTHERS @ 8-Bit Playgroun")
     check("no Origin: footer", not any(b"Origin:" in l for l in hdr2))
     check("stamp15 leader is DOW 1-7", hdr2[5][:1] in b"1234567", hdr2[5][:1])
+
+    print("[8] ORIGIN_SHORT resolves the 15-char origin collision")
+    a, b = "Example Board II", "Example Board III"           # 16 / 17 chars
+    check("raw names collide at 15", a[:15] == b[:15])        # both "Example Board I"
+    save = dict(ORIGIN_SHORT)
+    ORIGIN_SHORT.clear(); ORIGIN_SHORT.update({a.lower(): "EB II", b.lower(): "EB III"})
+    check("mapped distinct", _short_origin(a) != _short_origin(b))
+    check("maps a", _short_origin(a) == "EB II", _short_origin(a))
+    hb = build_nr(NetMsg(base="For", title="T", author="U", body=["x"], date="2026-11-29",
+                         stamp="92611290000", origin=a), "For Open Topics").split(CR)
+    check("nr header uses short tag", petscii_to_text(hb[2]) == "U @ EB II", petscii_to_text(hb[2]))
+    check("unmapped passes through", _short_origin("13th Floor") == "13th Floor")
+    ORIGIN_SHORT.clear(); ORIGIN_SHORT.update(save)
 
     print("\n" + ("ALL PASS" if ok[0] else "SOME FAILURES"))
     sys.exit(0 if ok[0] else 1)

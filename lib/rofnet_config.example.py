@@ -21,6 +21,17 @@ ORIGIN_WALL_TAGS = {
     # "Some Other BBS":   "Other",
 }
 
+# Short display tags for the networked MESSAGE-BASE "Orgin:" line. The origin is
+# truncated to 15 chars, so two boards whose names share the first 15 chars (e.g.
+# "<Board> II" / "<Board> III") both show the SAME truncated origin and become
+# indistinguishable. Map long origin names (LOWER-CASED keys) to short, distinct
+# tags. Anything not mapped is shown as-is (truncated to 15). Empty = no mapping.
+ORIGIN_SHORT = {
+    # "my bbs ii":  "BBS II",
+    # "my bbs iii": "BBS III",
+    # "big playground name": "BigPlay",
+}
+
 # The networked message-base 3-char codes, EXACT case, matching the first 3
 # characters of each base's name on BOTH boards and across the DS2 network.
 # net.sort routes by byte-exact left$(name,3) -- case matters (e.g. "BBS" not
